@@ -203,6 +203,36 @@ pub fn first_undrawable(s: &str) -> Option<char> {
     s.chars().find(|c| !matches!(c, '\n' | '\r') && !win_ansi_encodable(*c))
 }
 
+/// KnuPdf: whether `c` is drawn by the Korean CID font comments write with (`HYGoThic-Medium`,
+/// Adobe-Korea1 through `UniKS-UCS2-H`, ISO 32000-2 §9.7.5.2) rather than Helvetica: Hangul
+/// (syllables, Jamo, compatibility Jamo), CJK punctuation, full-width forms, and the symbol
+/// blocks KS X 1001 draws from (※, arrows, circled numbers, box drawing, shapes such as
+/// ○ □ ■ ▶). Characters Helvetica draws ([`win_ansi_encodable`]) are not included: they stay in
+/// Helvetica. Ideographs are not included either: Korea1 has only KS X 1001's hanja (not, say,
+/// simplified Chinese) and KnuPdf's bundled face has none, so they would draw as nothing rather
+/// than as a marked `?`. The symbol ranges are broader than KS X 1001; a symbol the collection
+/// lacks shows as an empty box in a viewer.
+pub fn korean_cid_drawable(c: char) -> bool {
+    !win_ansi_encodable(c)
+        && matches!(c,
+            '\u{1100}'..='\u{11ff}' // Hangul Jamo
+            | '\u{2010}'..='\u{2312}' // general punctuation (※ ‥ ′), letterlike, numbers, arrows, maths
+            | '\u{2460}'..='\u{24ff}' // circled and parenthesised numbers and letters
+            | '\u{2500}'..='\u{27bf}' // box drawing, blocks, shapes, miscellaneous symbols, dingbats
+            | '\u{3000}'..='\u{303f}' // CJK symbols and punctuation
+            | '\u{3131}'..='\u{318e}' // Hangul compatibility Jamo
+            | '\u{3200}'..='\u{33ff}' // enclosed CJK letters, CJK compatibility (㈜ ㎡)
+            | '\u{ac00}'..='\u{d7a3}' // Hangul syllables
+            | '\u{ff01}'..='\u{ff60}' // full-width forms
+            | '\u{ffe0}'..='\u{ffe6}'
+        )
+}
+
+/// [`first_undrawable`] for text that can also use the Korean CID font ([`korean_cid_drawable`]).
+pub fn first_undrawable_korean(s: &str) -> Option<char> {
+    s.chars().find(|c| !matches!(c, '\n' | '\r') && !win_ansi_encodable(*c) && !korean_cid_drawable(*c))
+}
+
 /// The error for text the standard fonts can't draw ([`first_undrawable`]): which character, in
 /// what (`"the comment"`, `"the reason"`), and what can be written instead. One wording for every
 /// path that writes text in the standard fonts, so agents and users can act on it the same way.
@@ -255,6 +285,19 @@ pub fn literal(bytes: &[u8]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn korean_text_is_drawable_with_the_korean_font_and_latin_stays_in_helvetica() {
+        for c in ['한', 'ㄱ', 'ᄀ', '※', '○', '■', '①', '㈜', '㎡', '「', '（', '→'] {
+            assert!(korean_cid_drawable(c), "{c:?}");
+        }
+        for c in ['a', ' ', '(', 'é', '·', '€', '學', '签', '\u{1F600}', '𠀋', '\u{7}'] {
+            assert!(!korean_cid_drawable(c), "{c:?}");
+        }
+        assert_eq!(first_undrawable_korean("교육지원과 자료실 (203호)\r\n※ Café"), None);
+        assert_eq!(first_undrawable_korean("한글 😀"), Some('😀'));
+        assert_eq!(first_undrawable("교육"), Some('교'));
+    }
 
     #[test]
     fn win_ansi_encodability_matches_the_encoder() {

@@ -3668,8 +3668,8 @@ milestone = "M5"
 status = "partial"
 commands = ["comment.freetext"]
 tools = ["comment_add"]
-evidence = ["crates/ui-egui/tests/comments.rs::sticky_note_composer_posts_and_returns_to_select", "crates/annot/src/tests.rs::text_box_text_and_colour_changes_are_drawn"]
-notes = "Helvetica text with colour, size and alignment; /RC (XHTML) and /DS are written and kept in step with edits; per-run formatting (bold/italic spans) is not yet"
+evidence = ["crates/ui-egui/tests/comments.rs::sticky_note_composer_posts_and_returns_to_select", "crates/annot/src/tests.rs::text_box_text_and_colour_changes_are_drawn", "crates/annot/src/tests.rs::korean_text_box_is_drawn_with_the_korean_font_not_question_marks"]
+notes = "Helvetica text with colour, size and alignment; /RC (XHTML) and /DS are written and kept in step with edits; per-run formatting (bold/italic spans) is not yet. KnuPdf: Hangul, CJK punctuation and KS X 1001 symbols are drawn with the non-embedded Korean CID font HYGoThic-Medium (UniKS-UCS2-H), Latin around them in Helvetica; hanja and other scripts still come out as ? and are marked, and a viewer with no Korean font shows nothing for the Korean runs (no font is embedded)"
 
 [[feature]]
 id = "comment.callout"

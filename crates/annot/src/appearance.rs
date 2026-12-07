@@ -9,9 +9,13 @@
 //! The note icons are PdfCraft's own drawings (AGENTS.md §1). Text boxes use the standard
 //! Helvetica font with WinAnsi encoding; line breaking uses [`text_width`], an approximation of
 //! Helvetica's proportions by character class (no font program or metrics file is bundled).
+//!
+//! KnuPdf: Korean in a text box or a measurement label is drawn with the Korean CID font
+//! `HYGoThic-Medium` (Adobe-Korea1, `UniKS-UCS2-H`, not embedded), switching fonts per run, so
+//! Latin text keeps Helvetica and Hangul no longer comes out as `?`.
 
 use pdfcraft_cos::{Dict, Object, PdfString, Stream};
-use pdfcraft_fonts::{first_undrawable, literal, win_ansi};
+use pdfcraft_fonts::{UnicodeCMap, first_undrawable, first_undrawable_korean, helvetica_width, korean_cid_drawable, literal, win_ansi};
 pub use pdfcraft_fonts::{helvetica_width as text_width, wrap};
 
 use crate::{NOTE_SIZE, Rgb, n};
@@ -276,21 +280,142 @@ fn text_turn(d: &Dict) -> i64 {
 }
 
 /// The first text [`build`] would draw in the standard fonts (Helvetica, WinAnsiEncoding) that
-/// they can't, which would come out as `?`: what it is (for the message) and the character. The
+/// they can't, which would come out as `?`: what it is (for the message) and the character.
+/// KnuPdf: a text box's text and a measurement label can also use the Korean CID font, so for
+/// them only what neither font draws counts. The
 /// text of a text box, callout or Fill & Sign text, a measurement's label, a dynamic stamp's
 /// "By …" line, and a redaction mark's overlay text (drawn when it is applied). `None` when all of
 /// it can be drawn.
 pub fn undrawable_text(d: &Dict) -> Option<(&'static str, char)> {
     let text = |key: &[u8]| d.get(key).and_then(Object::as_string).map(PdfString::to_text);
     let (what, text) = match d.name(b"Subtype")? {
-        b"FreeText" => ("the comment's text", text(b"Contents")?),
-        b"Line" | b"PolyLine" | b"Polygon" => ("the measurement label", text(b"PCMeasureValue")?),
+        // KnuPdf: these two are drawn with the Korean CID font too ([`TextFonts`]).
+        b"FreeText" => return Some(("the comment's text", first_undrawable_korean(&text(b"Contents")?)?)),
+        b"Line" | b"PolyLine" | b"Polygon" => return Some(("the measurement label", first_undrawable_korean(&text(b"PCMeasureValue")?)?)),
         b"Stamp" if matches!(d.get(b"PCStamp"), Some(Object::Bool(true))) => ("the stamp's \"By\" line", text(b"PCByLine")?),
         // Drawn in Helvetica when the redaction is applied: refused when it is marked.
         b"Redact" => ("the redaction's overlay text", text(b"OverlayText")?),
         _ => return None,
     };
     Some((what, first_undrawable(&text)?))
+}
+
+/// KnuPdf: the resource name of the Korean CID font in a comment's appearance.
+const KOREAN_FONT: &str = "KoGo";
+
+/// The width of `s` at `size` points as [`TextFonts::show`] draws it: Helvetica's widths for
+/// its runs, one em for each character of the Korean font (`/DW 1000`).
+pub fn mixed_width(s: &str, size: f64) -> f64 {
+    runs(s).map(|(korean, run)| if korean { size * run.chars().count() as f64 } else { helvetica_width(run, size) }).sum()
+}
+
+/// `s` split into runs of one font: `(true, run)` for the Korean CID font.
+fn runs(s: &str) -> impl Iterator<Item = (bool, &str)> {
+    let mut rest = s;
+    std::iter::from_fn(move || {
+        let first = rest.chars().next()?;
+        let korean = korean_cid_drawable(first);
+        let end = rest.char_indices().find(|(_, c)| korean_cid_drawable(*c) != korean).map_or(rest.len(), |(i, _)| i);
+        // `end` is a char boundary (from `char_indices`) or the length.
+        let (run, tail) = rest.split_at(end);
+        rest = tail;
+        Some((korean, run))
+    })
+}
+
+/// The fonts a text object has selected and used, starting in `/Helv` (selected by the caller's
+/// `Tf`). Shows runs with `Tj`, switching `Tf` only where the font changes, so Latin-only text is
+/// written exactly as before.
+#[derive(Default)]
+struct TextFonts {
+    in_korean: bool,
+    korean_used: bool,
+}
+
+impl TextFonts {
+    fn show(&mut self, out: &mut Vec<u8>, text: &str, size: f64) {
+        let mut first = true;
+        for (korean, run) in runs(text) {
+            if !first {
+                out.push(b' ');
+            }
+            first = false;
+            if korean != self.in_korean {
+                out.extend(format!("/{} {} Tf ", if korean { KOREAN_FONT } else { "Helv" }, n(size)).bytes());
+                self.in_korean = korean;
+            }
+            if korean {
+                self.korean_used = true;
+                out.push(b'<');
+                for b in UnicodeCMap::Ucs2.encode(run) {
+                    out.extend(format!("{b:02X}").bytes());
+                }
+                out.extend_from_slice(b"> Tj");
+            } else {
+                out.extend(literal(&win_ansi(run)));
+                out.extend_from_slice(b" Tj");
+            }
+        }
+        if first {
+            // An empty line: as before, an empty string.
+            out.extend_from_slice(b"() Tj");
+        }
+    }
+
+    /// The `/Font` resources: Helvetica, and the Korean font when a run used it.
+    fn resources(&self) -> Dict {
+        let mut fonts = Dict::new();
+        fonts.set(b"Helv".to_vec(), Object::Dict(helvetica_font("Helvetica")));
+        if self.korean_used {
+            fonts.set(KOREAN_FONT.as_bytes().to_vec(), Object::Dict(korean_font()));
+        }
+        fonts
+    }
+}
+
+fn helvetica_font(base: &str) -> Dict {
+    let mut font = Dict::new();
+    font.set(b"Type".to_vec(), Object::name("Font"));
+    font.set(b"Subtype".to_vec(), Object::name("Type1"));
+    font.set(b"BaseFont".to_vec(), Object::name(base));
+    font.set(b"Encoding".to_vec(), Object::name("WinAnsiEncoding"));
+    font
+}
+
+/// `HYGoThic-Medium`, a Type 0 font over the Adobe-Korea1 collection addressed by Unicode
+/// (`UniKS-UCS2-H`, a predefined CMap, ISO 32000-2 §9.7.5.2), not embedded: viewers draw it with
+/// a Korean face of their own (KnuPdf with NanumBarunGothic). Each glyph is one em wide.
+fn korean_font() -> Dict {
+    let name = "HYGoThic-Medium";
+    let mut info = Dict::new();
+    info.set(b"Registry".to_vec(), Object::String(PdfString::literal("Adobe")));
+    info.set(b"Ordering".to_vec(), Object::String(PdfString::literal("Korea1")));
+    info.set(b"Supplement".to_vec(), Object::Int(2));
+    let mut desc = Dict::new();
+    desc.set(b"Type".to_vec(), Object::name("FontDescriptor"));
+    desc.set(b"FontName".to_vec(), Object::name(name));
+    // Symbolic (its glyphs are outside the standard Latin set), not serif.
+    desc.set(b"Flags".to_vec(), Object::Int(4));
+    desc.set(b"FontBBox".to_vec(), Object::Array([0, -120, 1000, 880].into_iter().map(Object::Int).collect()));
+    desc.set(b"ItalicAngle".to_vec(), Object::Int(0));
+    desc.set(b"Ascent".to_vec(), Object::Int(880));
+    desc.set(b"Descent".to_vec(), Object::Int(-120));
+    desc.set(b"CapHeight".to_vec(), Object::Int(720));
+    desc.set(b"StemV".to_vec(), Object::Int(80));
+    let mut cid = Dict::new();
+    cid.set(b"Type".to_vec(), Object::name("Font"));
+    cid.set(b"Subtype".to_vec(), Object::name("CIDFontType0"));
+    cid.set(b"BaseFont".to_vec(), Object::name(name));
+    cid.set(b"CIDSystemInfo".to_vec(), Object::Dict(info));
+    cid.set(b"FontDescriptor".to_vec(), Object::Dict(desc));
+    cid.set(b"DW".to_vec(), Object::Int(1000));
+    let mut font = Dict::new();
+    font.set(b"Type".to_vec(), Object::name("Font"));
+    font.set(b"Subtype".to_vec(), Object::name("Type0"));
+    font.set(b"BaseFont".to_vec(), Object::name(name));
+    font.set(b"Encoding".to_vec(), Object::name("UniKS-UCS2-H"));
+    font.set(b"DescendantFonts".to_vec(), Object::Array(vec![Object::Dict(cid)]));
+    font
 }
 
 /// Draw the normal appearance of an annotation, or `None` if this subtype/variant isn't supported.
@@ -746,30 +871,24 @@ pub fn build(d: &Dict) -> Option<Stream> {
             ));
             let mut out = c.into_bytes();
             let mut y = rect[3] - pad - size * 0.9;
-            for line in wrap(&text, size, width) {
+            let mut shown = TextFonts::default();
+            for line in pdfcraft_fonts::wrap_with(&text, size, width, mixed_width) {
                 if y < rect[1] - size {
                     break;
                 }
-                let lw = text_width(&line, size);
+                let lw = mixed_width(&line, size);
                 let x = match q {
                     1 => rect[0] + pad + (width - lw) / 2.0,
                     2 => rect[2] - pad - lw,
                     _ => rect[0] + pad,
                 };
                 out.extend(format!("1 0 0 1 {} {} Tm ", n(x), n(y)).bytes());
-                out.extend(literal(&win_ansi(&line)));
-                out.extend_from_slice(b" Tj\n");
+                shown.show(&mut out, &line, size);
+                out.extend_from_slice(b"\n");
                 y -= size * 1.2;
             }
             out.extend_from_slice(b"ET\n");
-            let mut font = Dict::new();
-            font.set(b"Type".to_vec(), Object::name("Font"));
-            font.set(b"Subtype".to_vec(), Object::name("Type1"));
-            font.set(b"BaseFont".to_vec(), Object::name("Helvetica"));
-            font.set(b"Encoding".to_vec(), Object::name("WinAnsiEncoding"));
-            let mut fonts = Dict::new();
-            fonts.set(b"Helv".to_vec(), Object::Dict(font));
-            res.set(b"Font".to_vec(), Object::Dict(fonts));
+            res.set(b"Font".to_vec(), Object::Dict(shown.resources()));
             let mut stream = form(full, &out, res);
             if let Some(m) = matrix {
                 stream.dict.set(b"Matrix".to_vec(), Object::Array(m.iter().copied().map(Object::Real).collect()));
@@ -785,21 +904,15 @@ pub fn build(d: &Dict) -> Option<Stream> {
         let value = value.to_text();
         if value.chars().count() <= 256 && matches!(subtype.as_slice(), b"Line" | b"PolyLine" | b"Polygon") {
             let size = 10.0;
-            let x = (rect[0] + rect[2] - text_width(&value, size)) * 0.5;
+            let x = (rect[0] + rect[2] - mixed_width(&value, size)) * 0.5;
             let y = rect[3] - 12.0;
             let col = stroke.unwrap_or([0.0, 0.47, 0.84]);
             out.extend(format!("{}BT /Helv {} Tf {} {} Td ", rg(col), n(size), n(x), n(y)).bytes());
             // WinAnsi bytes (e.g. 0xB2 for "²") go into the stream as-is, not through UTF-8.
-            out.extend(literal(&win_ansi(&value)));
-            out.extend_from_slice(b" Tj ET\n");
-            let mut font = Dict::new();
-            font.set(b"Type".to_vec(), Object::name("Font"));
-            font.set(b"Subtype".to_vec(), Object::name("Type1"));
-            font.set(b"BaseFont".to_vec(), Object::name("Helvetica"));
-            font.set(b"Encoding".to_vec(), Object::name("WinAnsiEncoding"));
-            let mut fonts = Dict::new();
-            fonts.set(b"Helv".to_vec(), Object::Dict(font));
-            res.set(b"Font".to_vec(), Object::Dict(fonts));
+            let mut shown = TextFonts::default();
+            shown.show(&mut out, &value, size);
+            out.extend_from_slice(b" ET\n");
+            res.set(b"Font".to_vec(), Object::Dict(shown.resources()));
         }
     }
     Some(form(rect, &out, res))
