@@ -23,5 +23,6 @@ KnuPdf 0.8.9 시험판입니다. 0.8.8에서 바뀐 점만 적었습니다. 기�
 ## 파일 확인값 (SHA-256)
 
 ```
-(빌드 후 채움)
+232cbfbf4fc92e8e9af063cc6f36757e8af72bf68f845db40399d8dbf3566505  KnuPdf-0.8.9-windows-x64-setup.exe
+928d217ad21b3715d6deda275ff4f51792be4e271a9f5e6441eadc7719a8a124  KnuPdf-0.8.9-windows-x64-portable.zip
 ```

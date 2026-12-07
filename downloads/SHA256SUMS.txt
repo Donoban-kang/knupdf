@@ -1,2 +1,2 @@
-7f0c841156c68efbbd1435b0ccfb633710a89f96b085a87678756ebe813f5a3c  KnuPdf-0.8.8-windows-x64-setup.exe
-7ef874ee7a8d6ef8cd37e79d9fe48ae459bea1e569ede423c4c3cd50ea43da3a  KnuPdf-0.8.8-windows-x64-portable.zip
+232cbfbf4fc92e8e9af063cc6f36757e8af72bf68f845db40399d8dbf3566505  KnuPdf-0.8.9-windows-x64-setup.exe
+928d217ad21b3715d6deda275ff4f51792be4e271a9f5e6441eadc7719a8a124  KnuPdf-0.8.9-windows-x64-portable.zip
