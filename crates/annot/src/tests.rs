@@ -1251,6 +1251,44 @@ fn comment_text_the_standard_fonts_cannot_draw_is_kept_and_marked() {
     assert_eq!(text(&list(&doc, 0)[t], b"Contents"), "签名");
 }
 
+/// KnuPdf: Korean in a text box is drawn with the Korean CID font (`HYGoThic-Medium`,
+/// `UniKS-UCS2-H`), Latin around it in Helvetica, and the comment is not marked; a `?` comment
+/// PdfCraft drew before is redrawn in Korean on its next edit.
+#[test]
+fn korean_text_box_is_drawn_with_the_korean_font_not_question_marks() {
+    let mut doc = fixture();
+    let mut boxed = new(0, Shape::TextBox { rect: [100.0, 600.0, 300.0, 650.0], font_size: 12.0 });
+    boxed.contents = "자료실 (203호)".into();
+    let t = add_annotation(&mut doc, &boxed, &meta("t")).unwrap();
+    let d = list(&doc, 0)[t].clone();
+    let content = ap_content(&doc, &d);
+    assert!(!content.contains('?'), "{content}");
+    // 자료실 in UCS-2, then the Latin run in Helvetica, then 호, then the closing parenthesis.
+    assert!(content.contains("/KoGo 12 Tf <C790B8CCC2E4> Tj /Helv 12 Tf ( \\(203) Tj /KoGo 12 Tf <D638> Tj /Helv 12 Tf (\\)) Tj"), "{content}");
+    assert_eq!(pdfcraft_fonts::undrawn_mark(&d), None);
+    let n = d.get(b"AP").map(|a| doc.resolve(a)).and_then(|a| a.as_dict().and_then(|a| a.reference(b"N"))).unwrap();
+    let obj = doc.get(n);
+    let Object::Stream(s) = &*obj else { panic!("AP is not a stream") };
+    let fonts = s.dict.get(b"Resources").and_then(Object::as_dict).and_then(|r| r.get(b"Font")).and_then(Object::as_dict).unwrap();
+    let ko = fonts.get(b"KoGo").and_then(Object::as_dict).unwrap();
+    assert_eq!(
+        (ko.name(b"Subtype"), ko.name(b"Encoding"), ko.name(b"BaseFont")),
+        (Some(&b"Type0"[..]), Some(&b"UniKS-UCS2-H"[..]), Some(&b"HYGoThic-Medium"[..]))
+    );
+    let cid = ko.get(b"DescendantFonts").and_then(Object::as_array).and_then(|a| a.first()).and_then(Object::as_dict).unwrap();
+    let info = cid.get(b"CIDSystemInfo").and_then(Object::as_dict).unwrap();
+    assert_eq!(info.get(b"Ordering").and_then(Object::as_string).map(PdfString::to_text).as_deref(), Some("Korea1"));
+    // A Latin-only box has Helvetica alone, written as before.
+    set_contents(&mut doc, 0, t, "Zürich", &meta("")).unwrap();
+    let content = ap_content(&doc, &list(&doc, 0)[t]);
+    assert!(!content.contains("KoGo"), "{content}");
+    // Characters neither font draws are still `?` and marked.
+    set_contents(&mut doc, 0, t, "한글 签", &meta("")).unwrap();
+    assert_eq!(pdfcraft_fonts::undrawn_mark(&list(&doc, 0)[t]), Some('签'));
+    // Hangul is measured (for wrapping and alignment) one em per syllable.
+    assert_eq!(crate::appearance::mixed_width("가나다라", 12.0), 48.0);
+}
+
 /// Content edits rebuild the display copy on every commit but leave annotations alone: the
 /// cached appearance is drawn once and reused after that, byte-identical.
 #[test]
